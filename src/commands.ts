@@ -12,11 +12,15 @@ import {
 } from "./args.js";
 import { HttpLeaseClient } from "./client.js";
 import { loadPoolConfig } from "./config.js";
+import { LEASE_GONE_EXIT_CODE, leaseNotFound } from "./errors.js";
+import { runHeartbeat } from "./heartbeat.js";
 import { evaluateMachines, resolveLoadSource } from "./machines.js";
 import { buildPoolsView } from "./pools.js";
 import { resolveQuotaSource } from "./quota.js";
 import {
   renderGrant,
+  renderHeartbeat,
+  renderLeaseView,
   renderMachines,
   renderPools,
   renderQuota,
@@ -26,7 +30,11 @@ import {
 } from "./render.js";
 import { startServer } from "./server.js";
 import { FileLeaseStore, getDefaultStorePath } from "./store.js";
-import { type GrantDeferred, type ILeaseStore } from "./types.js";
+import {
+  type GrantDeferred,
+  type ILeaseStore,
+  parseDurationMs,
+} from "./types.js";
 
 export class DeferralError extends Error {
   readonly result: GrantDeferred;
@@ -77,14 +85,68 @@ export async function grantCommand(args: string[]): Promise<string> {
 export async function renewCommand(args: string[]): Promise<string> {
   const flags = parseRenewFlags(args);
   const store = resolveStore(flags);
+  // Errors keep their taxonomy (gone / retry / validation); see errors.ts.
+  const result = await store.renew({
+    id: flags.id,
+    ttl: flags.ttl,
+  });
+  return renderRenew(result, flags.json);
+}
+
+export async function showCommand(args: string[]): Promise<string> {
+  const flags = parseRenewFlags(args, "show");
+  const store = resolveStore(flags);
+  const status = await store.status();
+  const lease = status.leases.find((l) => l.id === flags.id);
+  if (!lease) throw leaseNotFound(flags.id);
+  return renderLeaseView(lease, flags.json);
+}
+
+export async function heartbeatCommand(args: string[]): Promise<string> {
+  const flags = parseRenewFlags(args, "heartbeat");
+  const store = resolveStore(flags);
+  let intervalMs: number;
   try {
-    const result = await store.renew({
+    intervalMs = flags.interval
+      ? parseDurationMs(flags.interval)
+      : Math.max(
+          1000,
+          Math.round((flags.ttl ? parseDurationMs(flags.ttl) : 60_000) / 3 / 1),
+        );
+  } catch (err) {
+    throw new AxiError((err as Error).message, "VALIDATION_ERROR");
+  }
+  const stop = new AbortController();
+  const onSignal = () => stop.abort();
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    const result = await runHeartbeat(store, {
       id: flags.id,
       ttl: flags.ttl,
+      intervalMs,
+      signal: stop.signal,
     });
-    return renderRenew(result, flags.json);
-  } catch (err) {
-    throw new AxiError((err as Error).message, "LEASE_NOT_FOUND");
+    if (result.outcome === "stopped") {
+      return renderHeartbeat(result, flags.id, flags.json);
+    }
+    process.exitCode = LEASE_GONE_EXIT_CODE;
+    throw new HeartbeatEndedError(
+      renderHeartbeat(result, flags.id, flags.json),
+    );
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
+}
+
+/** The heartbeat ended because the lease is lost; output is the result. */
+export class HeartbeatEndedError extends Error {
+  readonly output: string;
+  constructor(output: string) {
+    super("lease lost");
+    this.name = "HeartbeatEndedError";
+    this.output = output;
   }
 }
 

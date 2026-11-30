@@ -7,6 +7,7 @@ import {
 import type { AddressInfo } from "node:net";
 import { AxiError } from "axi-sdk-js";
 import { BUILTIN_CONFIG, type PoolConfig } from "./config.js";
+import { httpStatusForError } from "./errors.js";
 import { buildPoolsView } from "./pools.js";
 import { type QuotaSource, resolveQuotaSource } from "./quota.js";
 import { QuotaCache } from "./quota-cache.js";
@@ -143,7 +144,20 @@ export function createLeaseServer(
             });
             return;
           }
-          const result = await store.grant(body);
+          // A --wait grant can outlive its caller. Abort the wait when the
+          // client socket closes, and hand back a slot granted in the same
+          // instant so a vanished caller never holds a ghost lease.
+          const gone = new AbortController();
+          res.on("close", () => {
+            if (!res.writableEnded) gone.abort();
+          });
+          const result = await store.grant(body, undefined, gone.signal);
+          if (gone.signal.aborted) {
+            if (result.granted) {
+              await store.release({ id: result.lease.id });
+            }
+            return;
+          }
           if (result.granted) {
             sendJson(res, 200, result);
           } else {
@@ -162,15 +176,8 @@ export function createLeaseServer(
             });
             return;
           }
-          try {
-            const result = await store.renew(body);
-            sendJson(res, 200, result);
-          } catch (err) {
-            sendJson(res, 404, {
-              error: "LEASE_NOT_FOUND",
-              message: (err as Error).message,
-            });
-          }
+          const result = await store.renew(body);
+          sendJson(res, 200, result);
           return;
         }
 
@@ -193,8 +200,13 @@ export function createLeaseServer(
           message: `Unknown endpoint ${method} ${pathname}`,
         });
       } catch (err) {
-        if (err instanceof AxiError && err.code === "VALIDATION_ERROR") {
-          sendJson(res, 400, { error: err.code, message: err.message });
+        if (err instanceof AxiError) {
+          // Keep the taxonomy on the wire: 404 only for a lease that is
+          // really gone, 503 for a busy store, never a blanket "not found".
+          sendJson(res, httpStatusForError(err.code), {
+            error: err.code,
+            message: err.message,
+          });
           return;
         }
         sendJson(res, 500, {

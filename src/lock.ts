@@ -11,6 +11,7 @@ import {
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { storeBusy } from "./errors.js";
 
 export type LockHolder = {
   pid: number;
@@ -155,5 +156,5 @@ export async function withFileLock<T>(
     }
   }
 
-  throw new Error(`Failed to acquire lock at ${lockPath} after ${timeoutMs}ms`);
+  throw storeBusy(`Failed to acquire lock at ${lockPath} after ${timeoutMs}ms`);
 }

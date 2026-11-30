@@ -1,8 +1,10 @@
 import { encode } from "@toon-format/toon";
-import { AxiError, exitCodeForError, runAxiCli } from "axi-sdk-js";
+import { AxiError, runAxiCli } from "axi-sdk-js";
 import {
   DeferralError,
   grantCommand,
+  heartbeatCommand,
+  HeartbeatEndedError,
   machinesCommand,
   type LeaseContext,
   poolsCommand,
@@ -10,8 +12,10 @@ import {
   releaseCommand,
   renewCommand,
   serveCommand,
+  showCommand,
   statusCommand,
 } from "./commands.js";
+import { LEASE_GONE_EXIT_CODE, leaseExitCode } from "./errors.js";
 import { renderGrant } from "./render.js";
 import { DEFERRAL_EXIT_CODE } from "./types.js";
 import { VERSION } from "./version.js";
@@ -37,26 +41,30 @@ export const DESCRIPTION =
   "Agent ergonomic pool lease CLI: grant, renew and release concurrency slots with heartbeat expiry";
 
 export const TOP_HELP = `usage: lease-axi <command> [flags]
-commands[8]:
-  grant, renew, release, status (list), pools, quota, machines, serve
+commands[10]:
+  grant, renew, show, heartbeat, release, status (list), pools, quota, machines, serve
 output:
   Default TOON reports compact agent-ergonomic state. Pass --json for structured JSON output.
   When a pool is at capacity, grant defers the caller and exits with status 75 (EX_TEMPFAIL).
 verbs:
   grant: Acquire a slot in a pool with a cap and TTL, print the lease or defer with exit 75
-  renew: Heartbeat extends lease TTL
+  renew: Heartbeat extends lease TTL (exit 3 lease gone, 75 retry: store busy or authority unreachable)
+  show: Holder view of one lease: live with remaining TTL, or exit 3 if gone
+  heartbeat: Keep a lease alive in a loop; retries transient errors, exits 3 only when the lease is gone or lapsed
   release: Free an acquired lease slot immediately
   status: Inspect active pools, holder leases, and remaining TTLs (alias: list)
   pools: Join quota-axi state with pool config and leases; flag idle pools (unstarted or near reset, no lease)
   quota: Read the server's cached quota snapshot with its age (stale flagged); never probes providers
   machines: Rank machines by beszel load against per-machine limits; refuse over-limit machines (exit 75 when none eligible)
   serve: Run lightweight HTTP authority server for tailnet / cross-machine lease coordination
-flags[18]:
-  --pool <name>, --cap <n>, --ttl <duration>, --holder <id>, --wait <duration>, --retry-interval <duration>, --task <text>, --expect-duration <duration>, --expect-size <text>, --config <path>, --quota-file <path>, --quota-interval <duration>, --quota-stale-after <duration>, --machine <names>, --beszel-file <path>, --server <url>, --store <path>, --json
+flags[19]:
+  --pool <name>, --cap <n>, --ttl <duration>, --interval <duration>, --holder <id>, --wait <duration>, --retry-interval <duration>, --task <text>, --expect-duration <duration>, --expect-size <text>, --config <path>, --quota-file <path>, --quota-interval <duration>, --quota-stale-after <duration>, --machine <names>, --beszel-file <path>, --server <url>, --store <path>, --json
 examples:
   lease-axi grant --pool agy/default/gemini --cap 1 --ttl 60s
   lease-axi grant --pool agy/default/gemini --cap 1 --wait 30s
   lease-axi renew lease_01h7abc123 --ttl 60s
+  lease-axi heartbeat lease_01h7abc123 --ttl 60s --interval 20s
+  lease-axi show lease_01h7abc123
   lease-axi release lease_01h7abc123
   lease-axi grant --pool agy/default/argon --holder worker-1 --task "refactor parser" --expect-duration 20m --expect-size medium
   lease-axi pools
@@ -97,6 +105,8 @@ export async function main(options: MainOptions = {}): Promise<void> {
     commands: {
       grant: grantCommand,
       renew: renewCommand,
+      show: showCommand,
+      heartbeat: heartbeatCommand,
       release: releaseCommand,
       status: statusCommand,
       pools: poolsCommand,
@@ -115,10 +125,13 @@ export async function main(options: MainOptions = {}): Promise<void> {
           exitCode: DEFERRAL_EXIT_CODE,
         };
       }
+      if (error instanceof HeartbeatEndedError) {
+        return { output: `${error.output}\n`, exitCode: LEASE_GONE_EXIT_CODE };
+      }
       if (error instanceof AxiError) {
         return {
           output: `${renderError(error.message, error.code, error.suggestions)}\n`,
-          exitCode: exitCodeForError(error),
+          exitCode: leaseExitCode(error),
         };
       }
       const message = error instanceof Error ? error.message : String(error);

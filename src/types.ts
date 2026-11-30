@@ -175,7 +175,15 @@ export type StatusResult = {
 };
 
 export interface ILeaseStore {
-  grant(req: GrantRequest, now?: number): Promise<GrantResult>;
+  /**
+   * `signal` aborts a `--wait` loop: once it fires the store stops retrying
+   * and never admits a lease for the caller.
+   */
+  grant(
+    req: GrantRequest,
+    now?: number,
+    signal?: AbortSignal,
+  ): Promise<GrantResult>;
   renew(req: RenewRequest, now?: number): Promise<RenewResult>;
   release(req: ReleaseRequest, now?: number): Promise<ReleaseResult>;
   status(pool?: string, now?: number): Promise<StatusResult>;

@@ -27,6 +27,8 @@ export type PoolsFlags = CommonFlags & {
 export type RenewFlags = CommonFlags & {
   id: string;
   ttl?: string;
+  /** `heartbeat` only: time between renew attempts. */
+  interval?: string;
 };
 
 export type ReleaseFlags = CommonFlags & {
@@ -191,9 +193,15 @@ export function parseGrantFlags(args: string[]): GrantFlags {
   };
 }
 
-export function parseRenewFlags(args: string[]): RenewFlags {
+export type HolderVerb = "renew" | "heartbeat" | "show";
+
+export function parseRenewFlags(
+  args: string[],
+  verb: HolderVerb = "renew",
+): RenewFlags {
   let id = "";
   let ttl: string | undefined;
+  let interval: string | undefined;
   let server: string | undefined = process.env.LEASE_AXI_SERVER;
   let store: string | undefined = process.env.LEASE_AXI_STORE;
   let json = false;
@@ -204,10 +212,14 @@ export function parseRenewFlags(args: string[]): RenewFlags {
       id = args[++i] ?? "";
     } else if (arg.startsWith("--id=")) {
       id = arg.slice(5);
-    } else if (arg === "--ttl") {
+    } else if (arg === "--ttl" && verb !== "show") {
       ttl = args[++i];
-    } else if (arg.startsWith("--ttl=")) {
+    } else if (arg.startsWith("--ttl=") && verb !== "show") {
       ttl = arg.slice(6);
+    } else if (arg === "--interval" && verb === "heartbeat") {
+      interval = args[++i];
+    } else if (arg.startsWith("--interval=") && verb === "heartbeat") {
+      interval = arg.slice(11);
     } else if (arg === "--server") {
       server = args[++i];
     } else if (arg.startsWith("--server=")) {
@@ -224,20 +236,21 @@ export function parseRenewFlags(args: string[]): RenewFlags {
       throw new AxiError(
         `Unknown flag or argument: ${arg}`,
         "VALIDATION_ERROR",
-        ["Run `lease-axi renew --help` for usage details"],
+        [`Run \`lease-axi ${verb} --help\` for usage details`],
       );
     }
   }
 
   if (!id.trim()) {
     throw new AxiError("Missing required lease id", "VALIDATION_ERROR", [
-      "Specify a lease id, e.g. `lease-axi renew <id>` or `lease-axi renew --id <id>`",
+      `Specify a lease id, e.g. \`lease-axi ${verb} <id>\` or \`lease-axi ${verb} --id <id>\``,
     ]);
   }
 
   return {
     id: id.trim(),
     ttl,
+    ...(interval !== undefined ? { interval } : {}),
     server,
     store,
     json,

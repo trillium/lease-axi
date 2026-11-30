@@ -14,16 +14,18 @@ Neutral pool lease CLI: grant, renew, and release concurrency slots with heartbe
 
 ## Verbs and Commands
 
-| Verb                 | Purpose                                                         | Exit on Full / Error                                  |
-| -------------------- | --------------------------------------------------------------- | ----------------------------------------------------- |
-| `grant`              | Acquire a slot in a named pool with `--cap` and `--ttl`         | Exit `75` if full; exit `0` on success                |
-| `renew`              | Heartbeat to extend a lease's expiration deadline               | Exit `1` if expired / not found                       |
-| `release`            | Free an acquired slot immediately                               | Exit `0` (idempotent)                                 |
-| `status` (or `list`) | Inspect active pools, holders, and remaining lease TTLs         | Exit `0`                                              |
-| `pools`              | Join quota-axi state, pool config and leases; flag idle pools   | Exit `0`                                              |
-| `quota`              | Read the server's cached quota snapshot with its age            | Exit `0`; needs `--server`                            |
-| `machines`           | Rank machines by beszel load; refuse over-limit machines        | Exit `75` if none eligible; `1` if beszel unreachable |
-| `serve`              | Start HTTP authority service for network / tailnet coordination | Runs until stopped                                    |
+| Verb                 | Purpose                                                         | Exit on Full / Error                                                 |
+| -------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `grant`              | Acquire a slot in a named pool with `--cap` and `--ttl`         | Exit `75` if full; exit `0` on success                               |
+| `renew`              | Heartbeat to extend a lease's expiration deadline               | Exit `3` if gone; `75` if store busy / authority unreachable (retry) |
+| `show`               | Holder's view of one lease: live, remaining TTL                 | Exit `3` if gone; `75` if authority unreachable                      |
+| `heartbeat`          | Renew in a loop; retries transient errors                       | Exit `3` when the lease is gone or lapsed                            |
+| `release`            | Free an acquired slot immediately                               | Exit `0` (idempotent)                                                |
+| `status` (or `list`) | Inspect active pools, holders, and remaining lease TTLs         | Exit `0`                                                             |
+| `pools`              | Join quota-axi state, pool config and leases; flag idle pools   | Exit `0`                                                             |
+| `quota`              | Read the server's cached quota snapshot with its age            | Exit `0`; needs `--server`                                           |
+| `machines`           | Rank machines by beszel load; refuse over-limit machines        | Exit `75` if none eligible; `1` if beszel unreachable                |
+| `serve`              | Start HTTP authority service for network / tailnet coordination | Runs until stopped                                                   |
 
 ---
 
@@ -221,6 +223,31 @@ Exit `0` when at least one machine is eligible, `75` when none is (the same defe
 
 ---
 
+## Exit codes and the holder's view
+
+A holder has to tell "my lease is gone" from "I could not find out". The exit code says which:
+
+| Exit | Code                    | Meaning                                                              | Holder should             |
+| ---- | ----------------------- | -------------------------------------------------------------------- | ------------------------- |
+| `0`  |                         | Done                                                                 | Carry on                  |
+| `1`  | `UNKNOWN`               | Unexpected failure                                                   | Investigate               |
+| `2`  | `VALIDATION_ERROR`      | Caller bug (bad flag or duration)                                    | Fix the call              |
+| `3`  | `LEASE_NOT_FOUND`       | The authority answered: expired, released or unknown                 | Stop the guarded work     |
+| `4`  | `STORE_CORRUPT`         | Store file damaged or from a newer version                           | Ask an operator           |
+| `75` | `STORE_BUSY`            | Store lock not taken within 10s (`LEASE_AXI_LOCK_TIMEOUT` overrides) | Retry; lease may be alive |
+| `75` | `AUTHORITY_UNREACHABLE` | `--server` did not answer                                            | Retry; lease may be alive |
+| `75` | (deferral)              | `grant` found the pool full                                          | Retry later               |
+
+The authority keeps the same split on the wire: `404` only for a lease that is gone, `503 STORE_BUSY` for a stalled lock.
+
+A store file that is not a valid version 1 store (truncated, wrong shape, newer version) is never read as empty: every command exits `4` and leaves the file untouched. An absent file is an empty store.
+
+`lease-axi show <id>` prints one lease with its remaining TTL. `lease-axi heartbeat <id> --ttl 60s --interval 20s` renews in a loop (default interval a third of the ttl), keeps going through `75`-class errors, and exits `3` only when the lease is gone, or when the authority has stayed silent past the last expiry it saw (`outcome: lapsed`). `SIGINT`/`SIGTERM` stop it cleanly with exit `0`.
+
+A `--wait` grant over `serve` stops waiting when its client disconnects, and a slot granted in the instant the client left is released again, so a killed waiter never leaves a ghost lease.
+
+---
+
 ## Authority Modes
 
 ### Local Lock-Protected Store (Default)
@@ -298,26 +325,27 @@ When deferred:
 
 ## Flags Reference
 
-| Flag                      | Commands                   | Description                                                      | Default                                |
-| ------------------------- | -------------------------- | ---------------------------------------------------------------- | -------------------------------------- |
-| `--pool <name>`           | `grant`, `status`, `quota` | Pool identifier (e.g. `agy/default/gemini`)                      | Required for `grant`                   |
-| `--cap <n>`               | `grant`                    | Maximum concurrent slots allowed                                 | `1`                                    |
-| `--ttl <dur>`             | `grant`, `renew`           | Lease time-to-live (`30s`, `2m`, `1h`)                           | `60s`                                  |
-| `--holder <id>`           | `grant`                    | Explicit identifier for the lease holder                         | Auto-generated host+pid                |
-| `--wait <dur>`            | `grant`                    | Max time to wait/poll for capacity                               | `0s` (immediate deferral)              |
-| `--retry-interval <dur>`  | `grant`                    | Polling interval when `--wait` is active                         | `100ms`                                |
-| `--task <text>`           | `grant`                    | Declare what the holder will run                                 | None                                   |
-| `--expect-duration <d>`   | `grant`                    | Declare expected run time                                        | None                                   |
-| `--expect-size <text>`    | `grant`                    | Declare expected size                                            | None                                   |
-| `--config <path>`         | `grant`, `pools`, `serve`  | Pool config file (or `LEASE_AXI_CONFIG`)                         | `~/.config/lease-axi/pools.json`       |
-| `--quota-file <path>`     | `pools`, `serve`           | Read quota-axi JSON from a file (or `LEASE_AXI_QUOTA_FILE`)      | Runs `quota-axi --json`                |
-| `--server <url>`          | All                        | Remote HTTP authority URL (or `LEASE_AXI_SERVER`)                | None (local file store)                |
-| `--store <path>`          | All                        | Path to local store file (or `LEASE_AXI_STORE`)                  | `~/.local/state/lease-axi/leases.json` |
-| `--json`                  | All                        | Output structured JSON instead of TOON                           | `false`                                |
-| `--quota-interval <d>`    | `serve`                    | Seconds-between quota-axi probes (or `LEASE_AXI_QUOTA_INTERVAL`) | `5m`                                   |
-| `--quota-stale-after <d>` | `serve`                    | Snapshot age beyond which `quota` marks it stale                 | 3 intervals                            |
-| `--bind <ip>`             | `serve`                    | HTTP bind address (or `LEASE_AXI_BIND`)                          | `127.0.0.1`                            |
-| `--port <p>`              | `serve`                    | HTTP listen port (or `LEASE_AXI_PORT`)                           | `7117`                                 |
+| Flag                      | Commands                      | Description                                                      | Default                                |
+| ------------------------- | ----------------------------- | ---------------------------------------------------------------- | -------------------------------------- |
+| `--pool <name>`           | `grant`, `status`, `quota`    | Pool identifier (e.g. `agy/default/gemini`)                      | Required for `grant`                   |
+| `--cap <n>`               | `grant`                       | Maximum concurrent slots allowed                                 | `1`                                    |
+| `--ttl <dur>`             | `grant`, `renew`, `heartbeat` | Lease time-to-live (`30s`, `2m`, `1h`)                           | `60s`                                  |
+| `--interval <dur>`        | `heartbeat`                   | Time between renew attempts                                      | a third of `--ttl`                     |
+| `--holder <id>`           | `grant`                       | Explicit identifier for the lease holder                         | Auto-generated host+pid                |
+| `--wait <dur>`            | `grant`                       | Max time to wait/poll for capacity                               | `0s` (immediate deferral)              |
+| `--retry-interval <dur>`  | `grant`                       | Polling interval when `--wait` is active                         | `100ms`                                |
+| `--task <text>`           | `grant`                       | Declare what the holder will run                                 | None                                   |
+| `--expect-duration <d>`   | `grant`                       | Declare expected run time                                        | None                                   |
+| `--expect-size <text>`    | `grant`                       | Declare expected size                                            | None                                   |
+| `--config <path>`         | `grant`, `pools`, `serve`     | Pool config file (or `LEASE_AXI_CONFIG`)                         | `~/.config/lease-axi/pools.json`       |
+| `--quota-file <path>`     | `pools`, `serve`              | Read quota-axi JSON from a file (or `LEASE_AXI_QUOTA_FILE`)      | Runs `quota-axi --json`                |
+| `--server <url>`          | All                           | Remote HTTP authority URL (or `LEASE_AXI_SERVER`)                | None (local file store)                |
+| `--store <path>`          | All                           | Path to local store file (or `LEASE_AXI_STORE`)                  | `~/.local/state/lease-axi/leases.json` |
+| `--json`                  | All                           | Output structured JSON instead of TOON                           | `false`                                |
+| `--quota-interval <d>`    | `serve`                       | Seconds-between quota-axi probes (or `LEASE_AXI_QUOTA_INTERVAL`) | `5m`                                   |
+| `--quota-stale-after <d>` | `serve`                       | Snapshot age beyond which `quota` marks it stale                 | 3 intervals                            |
+| `--bind <ip>`             | `serve`                       | HTTP bind address (or `LEASE_AXI_BIND`)                          | `127.0.0.1`                            |
+| `--port <p>`              | `serve`                       | HTTP listen port (or `LEASE_AXI_PORT`)                           | `7117`                                 |
 
 ---
 
@@ -334,13 +362,9 @@ LEASE_ID=$(echo "$LEASE_JSON" | jq -r '.lease.id')
 # Ensure release on normal exit or interruption
 trap 'lease-axi release "$LEASE_ID" >/dev/null 2>&1' EXIT INT TERM
 
-# Start background heartbeat to renew lease every 20s
-(
-  while true; do
-    sleep 20
-    lease-axi renew "$LEASE_ID" --ttl 60s >/dev/null 2>&1 || exit 0
-  done
-) &
+# Start background heartbeat: renews every 20s, retries a busy store or an
+# unreachable authority, and exits 3 only when the lease is really gone.
+lease-axi heartbeat "$LEASE_ID" --ttl 60s --interval 20s >/dev/null &
 HEARTBEAT_PID=$!
 trap 'kill "$HEARTBEAT_PID" 2>/dev/null; lease-axi release "$LEASE_ID" >/dev/null 2>&1' EXIT INT TERM
 

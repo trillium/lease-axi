@@ -1,4 +1,5 @@
 import { AxiError } from "axi-sdk-js";
+import { authorityUnreachable, storeBusy } from "./errors.js";
 import {
   type PoolsResult,
   type QuotaResult,
@@ -12,6 +13,44 @@ import {
   type StatusResult,
 } from "./types.js";
 
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const cause = (err as { cause?: { message?: string } }).cause?.message;
+    throw authorityUnreachable(
+      `Authority at ${url} did not answer: ${(err as Error).message}${cause ? ` (${cause})` : ""}`,
+    );
+  }
+}
+
+/** Turn a non-success response into an error that keeps the server's code. */
+async function failure(res: Response, what: string): Promise<Error> {
+  const errorBody = await res.text();
+  let msg = `HTTP ${res.status}: ${res.statusText}`;
+  let code: string | undefined;
+  try {
+    const parsed = JSON.parse(errorBody) as {
+      message?: string;
+      error?: string;
+    };
+    if (parsed.message) msg = parsed.message;
+    if (typeof parsed.error === "string") code = parsed.error;
+  } catch {
+    if (errorBody) msg = errorBody;
+  }
+  if (res.status === 400) return new AxiError(msg, "VALIDATION_ERROR");
+  if (code === "LEASE_NOT_FOUND" || code === "STORE_CORRUPT") {
+    return new AxiError(msg, code);
+  }
+  if (res.status === 503 || code === "STORE_BUSY") return storeBusy(msg);
+  // A proxy or crashing authority is an unknown answer, not a lost lease.
+  if (res.status === 502 || res.status === 504) {
+    return authorityUnreachable(msg);
+  }
+  return new Error(`Failed to ${what} from server: ${msg}`);
+}
+
 export class HttpLeaseClient implements ILeaseStore {
   readonly baseUrl: string;
 
@@ -23,34 +62,26 @@ export class HttpLeaseClient implements ILeaseStore {
     this.baseUrl = url.replace(/\/+$/, "");
   }
 
-  async grant(req: GrantRequest): Promise<GrantResult> {
-    const res = await fetch(`${this.baseUrl}/grant`, {
+  async grant(
+    req: GrantRequest,
+    _now?: number,
+    signal?: AbortSignal,
+  ): Promise<GrantResult> {
+    const res = await send(`${this.baseUrl}/grant`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
+      ...(signal ? { signal } : {}),
     });
 
-    if (res.status === 200) {
+    if (res.status === 200 || res.status === 429) {
       return (await res.json()) as GrantResult;
     }
-    if (res.status === 429) {
-      return (await res.json()) as GrantResult;
-    }
-
-    const errorBody = await res.text();
-    let msg = `HTTP ${res.status}: ${res.statusText}`;
-    try {
-      const parsed = JSON.parse(errorBody);
-      if (parsed.message) msg = parsed.message;
-    } catch {
-      if (errorBody) msg = errorBody;
-    }
-    if (res.status === 400) throw new AxiError(msg, "VALIDATION_ERROR");
-    throw new Error(`Failed to grant lease from server: ${msg}`);
+    throw await failure(res, "grant lease");
   }
 
   async renew(req: RenewRequest): Promise<RenewResult> {
-    const res = await fetch(`${this.baseUrl}/renew`, {
+    const res = await send(`${this.baseUrl}/renew`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
@@ -59,20 +90,11 @@ export class HttpLeaseClient implements ILeaseStore {
     if (res.status === 200) {
       return (await res.json()) as RenewResult;
     }
-
-    const errorBody = await res.text();
-    let msg = `HTTP ${res.status}: ${res.statusText}`;
-    try {
-      const parsed = JSON.parse(errorBody);
-      if (parsed.message) msg = parsed.message;
-    } catch {
-      if (errorBody) msg = errorBody;
-    }
-    throw new Error(`Failed to renew lease from server: ${msg}`);
+    throw await failure(res, "renew lease");
   }
 
   async release(req: ReleaseRequest): Promise<ReleaseResult> {
-    const res = await fetch(`${this.baseUrl}/release`, {
+    const res = await send(`${this.baseUrl}/release`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
@@ -81,23 +103,14 @@ export class HttpLeaseClient implements ILeaseStore {
     if (res.status === 200) {
       return (await res.json()) as ReleaseResult;
     }
-
-    const errorBody = await res.text();
-    let msg = `HTTP ${res.status}: ${res.statusText}`;
-    try {
-      const parsed = JSON.parse(errorBody);
-      if (parsed.message) msg = parsed.message;
-    } catch {
-      if (errorBody) msg = errorBody;
-    }
-    throw new Error(`Failed to release lease from server: ${msg}`);
+    throw await failure(res, "release lease");
   }
 
   async status(pool?: string): Promise<StatusResult> {
     const target = pool
       ? `${this.baseUrl}/status?pool=${encodeURIComponent(pool)}`
       : `${this.baseUrl}/status`;
-    const res = await fetch(target, {
+    const res = await send(target, {
       method: "GET",
       headers: { Accept: "application/json" },
     });
@@ -105,20 +118,11 @@ export class HttpLeaseClient implements ILeaseStore {
     if (res.status === 200) {
       return (await res.json()) as StatusResult;
     }
-
-    const errorBody = await res.text();
-    let msg = `HTTP ${res.status}: ${res.statusText}`;
-    try {
-      const parsed = JSON.parse(errorBody);
-      if (parsed.message) msg = parsed.message;
-    } catch {
-      if (errorBody) msg = errorBody;
-    }
-    throw new Error(`Failed to fetch status from server: ${msg}`);
+    throw await failure(res, "fetch status");
   }
 
   async pools(): Promise<PoolsResult> {
-    const res = await fetch(`${this.baseUrl}/pools`, {
+    const res = await send(`${this.baseUrl}/pools`, {
       method: "GET",
       headers: { Accept: "application/json" },
     });
@@ -135,7 +139,7 @@ export class HttpLeaseClient implements ILeaseStore {
     const target = pool
       ? `${this.baseUrl}/quota?pool=${encodeURIComponent(pool)}`
       : `${this.baseUrl}/quota`;
-    const res = await fetch(target, {
+    const res = await send(target, {
       method: "GET",
       headers: { Accept: "application/json" },
     });

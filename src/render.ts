@@ -1,9 +1,11 @@
 import { encode } from "@toon-format/toon";
+import type { HeartbeatOutcome } from "./heartbeat.js";
 import type { MachinesResult } from "./machines.js";
 import {
   type GrantDeferred,
   type GrantResult,
   type GrantSuccess,
+  type Lease,
   type PoolsResult,
   type QuotaResult,
   type ReleaseResult,
@@ -74,6 +76,37 @@ export function renderRenew(result: RenewResult, json: boolean): string {
       ttl: formatDurationSeconds(result.lease.ttlSeconds),
     },
   });
+}
+
+export function renderLeaseView(
+  lease: Lease & { remainingSeconds: number },
+  json: boolean,
+): string {
+  if (json) {
+    return JSON.stringify({ live: true, lease }, null, 2);
+  }
+  return encode({
+    lease: {
+      id: lease.id,
+      pool: lease.pool,
+      holder: lease.holder,
+      state: "live",
+      expiresAt: lease.expiresAt,
+      remaining: formatDurationSeconds(lease.remainingSeconds),
+      ttl: formatDurationSeconds(lease.ttlSeconds),
+    },
+  });
+}
+
+export function renderHeartbeat(
+  result: HeartbeatOutcome,
+  id: string,
+  json: boolean,
+): string {
+  if (json) {
+    return JSON.stringify({ id, ...result }, null, 2);
+  }
+  return encode({ heartbeat: { id, ...result } });
 }
 
 export function renderRelease(result: ReleaseResult, json: boolean): string {

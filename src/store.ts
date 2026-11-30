@@ -11,7 +11,8 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AxiError } from "axi-sdk-js";
 import { BUILTIN_CONFIG, type PoolConfig, resolvePoolRule } from "./config.js";
-import { withFileLock } from "./lock.js";
+import { leaseNotFound, storeCorrupt } from "./errors.js";
+import { type LockOptions, withFileLock } from "./lock.js";
 import {
   type GrantRequest,
   type GrantResult,
@@ -53,38 +54,68 @@ export class FileLeaseStore implements ILeaseStore {
   readonly storePath: string;
   readonly lockPath: string;
   readonly config: PoolConfig;
+  private readonly lockOptions: LockOptions;
 
-  constructor(storePath?: string, config: PoolConfig = BUILTIN_CONFIG) {
+  constructor(
+    storePath?: string,
+    config: PoolConfig = BUILTIN_CONFIG,
+    lockOptions: LockOptions = {},
+  ) {
     this.storePath = storePath ?? getDefaultStorePath();
     this.lockPath = `${this.storePath}.lock`;
     this.config = config;
+    this.lockOptions = {
+      ...(process.env.LEASE_AXI_LOCK_TIMEOUT
+        ? { timeoutMs: parseDurationMs(process.env.LEASE_AXI_LOCK_TIMEOUT) }
+        : {}),
+      ...lockOptions,
+    };
   }
 
+  private withLock<T>(fn: () => Promise<T> | T): Promise<T> {
+    return withFileLock(this.lockPath, fn, this.lockOptions);
+  }
+
+  /**
+   * Absent means empty. Anything else that is not a valid v1 store fails
+   * closed: reading a damaged or foreign file as empty would forget every
+   * live lease and over-admit the pool.
+   */
   private loadState(): LeaseStoreState {
+    if (!existsSync(this.storePath)) {
+      return {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        leases: [],
+      };
+    }
+    let parsed: Partial<LeaseStoreState> | null;
     try {
-      if (!existsSync(this.storePath)) {
-        return {
-          version: 1,
-          updatedAt: new Date().toISOString(),
-          leases: [],
-        };
-      }
-      const raw = readFileSync(this.storePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<LeaseStoreState>;
-      if (Array.isArray(parsed.leases)) {
-        return {
-          version: 1,
-          updatedAt: parsed.updatedAt ?? new Date().toISOString(),
-          leases: parsed.leases,
-        };
-      }
-    } catch {
-      // Corrupt or empty file resets cleanly
+      parsed = JSON.parse(
+        readFileSync(this.storePath, "utf8"),
+      ) as Partial<LeaseStoreState> | null;
+    } catch (err) {
+      throw storeCorrupt(
+        `Store file ${this.storePath} is unreadable or not valid JSON: ${(err as Error).message}`,
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw storeCorrupt(
+        `Store file ${this.storePath} is not a lease store object`,
+      );
+    }
+    if (parsed.version !== 1) {
+      throw storeCorrupt(
+        `Store file ${this.storePath} has unsupported version ${JSON.stringify(parsed.version)} (this lease-axi reads version 1)`,
+      );
+    }
+    if (!Array.isArray(parsed.leases)) {
+      throw storeCorrupt(`Store file ${this.storePath} has no "leases" array`);
     }
     return {
       version: 1,
-      updatedAt: new Date().toISOString(),
-      leases: [],
+      updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+      leases: parsed.leases,
     };
   }
 
@@ -105,7 +136,11 @@ export class FileLeaseStore implements ILeaseStore {
     return state.leases.length !== originalCount;
   }
 
-  async grant(req: GrantRequest, explicitNow?: number): Promise<GrantResult> {
+  async grant(
+    req: GrantRequest,
+    explicitNow?: number,
+    signal?: AbortSignal,
+  ): Promise<GrantResult> {
     const rule = resolvePoolRule(this.config, req.pool);
     // A configured cap is the rule; a caller cannot raise it.
     const cap =
@@ -131,25 +166,37 @@ export class FileLeaseStore implements ILeaseStore {
       }
       if (req.expectSize?.trim()) expected.size = req.expectSize.trim();
     }
-    const ttlSeconds = req.ttl ? parseDurationSeconds(req.ttl) : 60;
+    const validation = <T>(fn: () => T): T => {
+      try {
+        return fn();
+      } catch (err) {
+        throw new AxiError((err as Error).message, "VALIDATION_ERROR");
+      }
+    };
+    const ttlSeconds = req.ttl
+      ? validation(() => parseDurationSeconds(req.ttl as string | number))
+      : 60;
     const holder =
       req.holder && req.holder.trim() ? req.holder.trim() : defaultHolderId();
-    const waitMs = req.wait ? parseDurationMs(req.wait) : 0;
+    const waitMs = req.wait
+      ? validation(() => parseDurationMs(req.wait as string | number))
+      : 0;
     const retryIntervalMs = req.retryInterval
-      ? parseDurationMs(req.retryInterval)
+      ? validation(() => parseDurationMs(req.retryInterval as string | number))
       : 100;
 
     const startPerf = performance.now();
     const waitDeadline = startPerf + waitMs;
 
     for (;;) {
-      const result = await withFileLock(this.lockPath, async () => {
+      const result = await this.withLock(async () => {
         const nowMs = explicitNow ?? Date.now();
         const state = this.loadState();
         const pruned = this.reclaimExpired(state, nowMs);
 
         const poolLeases = state.leases.filter((l) => l.pool === req.pool);
-        if (poolLeases.length < cap) {
+        const aborted = signal?.aborted === true;
+        if (!aborted && poolLeases.length < cap) {
           const lease: Lease = {
             id: generateLeaseId(),
             pool: req.pool,
@@ -197,7 +244,9 @@ export class FileLeaseStore implements ILeaseStore {
           cap,
           active: poolLeases.length,
           holders,
-          reason: `pool capacity reached (${poolLeases.length}/${cap})`,
+          reason: aborted
+            ? "wait aborted by caller"
+            : `pool capacity reached (${poolLeases.length}/${cap})`,
         };
       });
 
@@ -206,9 +255,16 @@ export class FileLeaseStore implements ILeaseStore {
       }
 
       // Check if we can wait further
-      if (waitMs > 0 && performance.now() < waitDeadline) {
+      if (waitMs > 0 && performance.now() < waitDeadline && !signal?.aborted) {
         const remainingWait = waitDeadline - performance.now();
-        await sleep(Math.min(retryIntervalMs, remainingWait));
+        try {
+          await sleep(Math.min(retryIntervalMs, remainingWait), undefined, {
+            ...(signal ? { signal } : {}),
+          });
+        } catch {
+          // Caller went away mid-wait: stop retrying, do not admit.
+          return result;
+        }
         continue;
       }
 
@@ -217,19 +273,24 @@ export class FileLeaseStore implements ILeaseStore {
   }
 
   async renew(req: RenewRequest, explicitNow?: number): Promise<RenewResult> {
-    return await withFileLock(this.lockPath, async () => {
+    return await this.withLock(async () => {
       const nowMs = explicitNow ?? Date.now();
       const state = this.loadState();
       this.reclaimExpired(state, nowMs);
 
       const lease = state.leases.find((l) => l.id === req.id);
       if (!lease) {
-        throw new Error(`Lease "${req.id}" not found or expired`);
+        throw leaseNotFound(req.id);
       }
 
-      const ttlSeconds = req.ttl
-        ? parseDurationSeconds(req.ttl)
-        : lease.ttlSeconds;
+      let ttlSeconds = lease.ttlSeconds;
+      if (req.ttl) {
+        try {
+          ttlSeconds = parseDurationSeconds(req.ttl);
+        } catch (err) {
+          throw new AxiError((err as Error).message, "VALIDATION_ERROR");
+        }
+      }
       lease.expiresAt = new Date(nowMs + ttlSeconds * 1000).toISOString();
       lease.ttlSeconds = ttlSeconds;
       state.updatedAt = new Date(nowMs).toISOString();
@@ -246,7 +307,7 @@ export class FileLeaseStore implements ILeaseStore {
     req: ReleaseRequest,
     explicitNow?: number,
   ): Promise<ReleaseResult> {
-    return await withFileLock(this.lockPath, async () => {
+    return await this.withLock(async () => {
       const nowMs = explicitNow ?? Date.now();
       const state = this.loadState();
       this.reclaimExpired(state, nowMs);
@@ -276,7 +337,7 @@ export class FileLeaseStore implements ILeaseStore {
     filterPool?: string,
     explicitNow?: number,
   ): Promise<StatusResult> {
-    return await withFileLock(this.lockPath, async () => {
+    return await this.withLock(async () => {
       const nowMs = explicitNow ?? Date.now();
       const state = this.loadState();
       const pruned = this.reclaimExpired(state, nowMs);

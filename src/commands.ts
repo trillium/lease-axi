@@ -28,6 +28,7 @@ import {
   renderRenew,
   renderStatus,
 } from "./render.js";
+import { resolveQuotaFeedUrl } from "./quota-feed.js";
 import { startServer } from "./server.js";
 import { FileLeaseStore, getDefaultStorePath } from "./store.js";
 import {
@@ -212,6 +213,7 @@ export async function serveCommand(args: string[]): Promise<string> {
     quota: resolveQuotaSource(flags.quotaFile),
     quotaIntervalSeconds: flags.quotaIntervalSeconds,
     quotaStaleAfterSeconds: flags.quotaStaleAfterSeconds,
+    quotaFeedUrl: resolveQuotaFeedUrl(flags.quotaFeed),
   });
 
   const info = {

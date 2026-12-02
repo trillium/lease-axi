@@ -190,6 +190,14 @@ lease-axi quota --pool agy/default/argon
 
 `quota` has no local probe path: without `--server` (or `LEASE_AXI_SERVER`) it exits `2`. Output shows `fetchedAt`, `age`, and `stale`; a snapshot older than `--quota-stale-after` (default 3 intervals) is marked `stale` with a warning, and a server that has never read quota-axi successfully reports `available: false`.
 
+### The lease page: `GET /` on `serve`
+
+`lease-axi serve` also serves a human page at `GET /` (and `GET /page`): every pool with its cap, free slots and holders (holder, declared task, expected duration and size, how long it has been held, time to expiry), with an empty state when nothing is held. It is dark, phone-first (390 px), uses no external assets, and reloads every 30 seconds. The JSON endpoints and the CLI are unchanged.
+
+Quota facts can sit beside each pool. Point the server at a quota feed, the fm_quota advice endpoint (`GET .../fm_quota/advice`), with `--quota-feed <url>` or `LEASE_AXI_QUOTA_FEED`; the feed is off when neither is set. For each account or provider pool the feed lists, the page shows % left as a bar with the even-spend pace tick, reset time, reading age and a stale flag. A feed block sits inside a pool's card when its key matches the pool name, its provider or its account; the rest are listed under "Quota buckets".
+
+The server keeps the feed in a 30-second cache and never blocks a page view on it: a due refresh runs in the background, and only the very first view waits up to 1.5 s for it. When the feed cannot be read (refused, timed out after 4 s, HTTP error, not JSON, not an advice document), the page says "quota source unreachable" with the reason and keeps showing the last good copy with its age. Account names, hosts and numbers come only from the feed at runtime.
+
 ---
 
 ## Machine load and spread
@@ -325,27 +333,28 @@ When deferred:
 
 ## Flags Reference
 
-| Flag                      | Commands                      | Description                                                      | Default                                |
-| ------------------------- | ----------------------------- | ---------------------------------------------------------------- | -------------------------------------- |
-| `--pool <name>`           | `grant`, `status`, `quota`    | Pool identifier (e.g. `agy/default/gemini`)                      | Required for `grant`                   |
-| `--cap <n>`               | `grant`                       | Maximum concurrent slots allowed                                 | `1`                                    |
-| `--ttl <dur>`             | `grant`, `renew`, `heartbeat` | Lease time-to-live (`30s`, `2m`, `1h`)                           | `60s`                                  |
-| `--interval <dur>`        | `heartbeat`                   | Time between renew attempts                                      | a third of `--ttl`                     |
-| `--holder <id>`           | `grant`                       | Explicit identifier for the lease holder                         | Auto-generated host+pid                |
-| `--wait <dur>`            | `grant`                       | Max time to wait/poll for capacity                               | `0s` (immediate deferral)              |
-| `--retry-interval <dur>`  | `grant`                       | Polling interval when `--wait` is active                         | `100ms`                                |
-| `--task <text>`           | `grant`                       | Declare what the holder will run                                 | None                                   |
-| `--expect-duration <d>`   | `grant`                       | Declare expected run time                                        | None                                   |
-| `--expect-size <text>`    | `grant`                       | Declare expected size                                            | None                                   |
-| `--config <path>`         | `grant`, `pools`, `serve`     | Pool config file (or `LEASE_AXI_CONFIG`)                         | `~/.config/lease-axi/pools.json`       |
-| `--quota-file <path>`     | `pools`, `serve`              | Read quota-axi JSON from a file (or `LEASE_AXI_QUOTA_FILE`)      | Runs `quota-axi --json`                |
-| `--server <url>`          | All                           | Remote HTTP authority URL (or `LEASE_AXI_SERVER`)                | None (local file store)                |
-| `--store <path>`          | All                           | Path to local store file (or `LEASE_AXI_STORE`)                  | `~/.local/state/lease-axi/leases.json` |
-| `--json`                  | All                           | Output structured JSON instead of TOON                           | `false`                                |
-| `--quota-interval <d>`    | `serve`                       | Seconds-between quota-axi probes (or `LEASE_AXI_QUOTA_INTERVAL`) | `5m`                                   |
-| `--quota-stale-after <d>` | `serve`                       | Snapshot age beyond which `quota` marks it stale                 | 3 intervals                            |
-| `--bind <ip>`             | `serve`                       | HTTP bind address (or `LEASE_AXI_BIND`)                          | `127.0.0.1`                            |
-| `--port <p>`              | `serve`                       | HTTP listen port (or `LEASE_AXI_PORT`)                           | `7117`                                 |
+| Flag                      | Commands                      | Description                                                       | Default                                |
+| ------------------------- | ----------------------------- | ----------------------------------------------------------------- | -------------------------------------- |
+| `--pool <name>`           | `grant`, `status`, `quota`    | Pool identifier (e.g. `agy/default/gemini`)                       | Required for `grant`                   |
+| `--cap <n>`               | `grant`                       | Maximum concurrent slots allowed                                  | `1`                                    |
+| `--ttl <dur>`             | `grant`, `renew`, `heartbeat` | Lease time-to-live (`30s`, `2m`, `1h`)                            | `60s`                                  |
+| `--interval <dur>`        | `heartbeat`                   | Time between renew attempts                                       | a third of `--ttl`                     |
+| `--holder <id>`           | `grant`                       | Explicit identifier for the lease holder                          | Auto-generated host+pid                |
+| `--wait <dur>`            | `grant`                       | Max time to wait/poll for capacity                                | `0s` (immediate deferral)              |
+| `--retry-interval <dur>`  | `grant`                       | Polling interval when `--wait` is active                          | `100ms`                                |
+| `--task <text>`           | `grant`                       | Declare what the holder will run                                  | None                                   |
+| `--expect-duration <d>`   | `grant`                       | Declare expected run time                                         | None                                   |
+| `--expect-size <text>`    | `grant`                       | Declare expected size                                             | None                                   |
+| `--config <path>`         | `grant`, `pools`, `serve`     | Pool config file (or `LEASE_AXI_CONFIG`)                          | `~/.config/lease-axi/pools.json`       |
+| `--quota-file <path>`     | `pools`, `serve`              | Read quota-axi JSON from a file (or `LEASE_AXI_QUOTA_FILE`)       | Runs `quota-axi --json`                |
+| `--server <url>`          | All                           | Remote HTTP authority URL (or `LEASE_AXI_SERVER`)                 | None (local file store)                |
+| `--store <path>`          | All                           | Path to local store file (or `LEASE_AXI_STORE`)                   | `~/.local/state/lease-axi/leases.json` |
+| `--json`                  | All                           | Output structured JSON instead of TOON                            | `false`                                |
+| `--quota-interval <d>`    | `serve`                       | Seconds-between quota-axi probes (or `LEASE_AXI_QUOTA_INTERVAL`)  | `5m`                                   |
+| `--quota-stale-after <d>` | `serve`                       | Snapshot age beyond which `quota` marks it stale                  | 3 intervals                            |
+| `--quota-feed <url>`      | `serve`                       | fm_quota advice URL shown on the page (or `LEASE_AXI_QUOTA_FEED`) | Off                                    |
+| `--bind <ip>`             | `serve`                       | HTTP bind address (or `LEASE_AXI_BIND`)                           | `127.0.0.1`                            |
+| `--port <p>`              | `serve`                       | HTTP listen port (or `LEASE_AXI_PORT`)                            | `7117`                                 |
 
 ---
 

@@ -45,6 +45,8 @@ export type ServeFlags = CommonFlags & {
   quotaFile?: string;
   quotaIntervalSeconds?: number;
   quotaStaleAfterSeconds?: number;
+  /** fm_quota advice URL for the human page (`--quota-feed`). */
+  quotaFeed?: string;
 };
 
 export type MachinesFlags = {
@@ -380,6 +382,26 @@ export function parseQuotaFlags(args: string[]): QuotaFlags {
   return { server, pool, json };
 }
 
+/** `--quota-feed` must be an http(s) URL. */
+function feedUrlFlag(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new AxiError(
+      `Invalid --quota-feed: "${value}". Must be an http(s) URL`,
+      "VALIDATION_ERROR",
+    );
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new AxiError(
+      `Invalid --quota-feed: "${value}". Must be an http(s) URL`,
+      "VALIDATION_ERROR",
+    );
+  }
+  return value;
+}
+
 export function parseServeFlags(args: string[]): ServeFlags {
   let bind = process.env.LEASE_AXI_BIND ?? "127.0.0.1";
   let port = process.env.LEASE_AXI_PORT
@@ -396,18 +418,21 @@ export function parseServeFlags(args: string[]): ServeFlags {
       )
     : undefined;
   let quotaStaleAfterSeconds: number | undefined;
+  let quotaFeed: string | undefined;
   let json = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     const hit =
+      takeValue(args, i, "--quota-feed") ??
       takeValue(args, i, "--config") ??
       takeValue(args, i, "--quota-file") ??
       takeValue(args, i, "--quota-interval") ??
       takeValue(args, i, "--quota-stale-after");
     if (hit) {
       const name = arg.split("=")[0];
-      if (name === "--config") config = hit.value;
+      if (name === "--quota-feed") quotaFeed = feedUrlFlag(hit.value);
+      else if (name === "--config") config = hit.value;
       else if (name === "--quota-file") quotaFile = hit.value;
       else if (name === "--quota-interval")
         quotaIntervalSeconds = durationFlag(name, hit.value);
@@ -460,6 +485,7 @@ export function parseServeFlags(args: string[]): ServeFlags {
     quotaFile,
     quotaIntervalSeconds,
     quotaStaleAfterSeconds,
+    ...(quotaFeed !== undefined ? { quotaFeed } : {}),
     json,
   };
 }

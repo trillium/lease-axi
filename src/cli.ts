@@ -56,9 +56,9 @@ verbs:
   pools: Join quota-axi state with pool config and leases; flag idle pools (unstarted or near reset, no lease)
   quota: Read the server's cached quota snapshot with its age (stale flagged); never probes providers
   machines: Rank machines by beszel load against per-machine limits; refuse over-limit machines (exit 75 when none eligible)
-  serve: Run lightweight HTTP authority server for tailnet / cross-machine lease coordination
-flags[19]:
-  --pool <name>, --cap <n>, --ttl <duration>, --interval <duration>, --holder <id>, --wait <duration>, --retry-interval <duration>, --task <text>, --expect-duration <duration>, --expect-size <text>, --config <path>, --quota-file <path>, --quota-interval <duration>, --quota-stale-after <duration>, --machine <names>, --beszel-file <path>, --server <url>, --store <path>, --json
+  serve: Run lightweight HTTP authority server for tailnet / cross-machine lease coordination; GET / is a live lease page
+flags[20]:
+  --pool <name>, --cap <n>, --ttl <duration>, --interval <duration>, --holder <id>, --wait <duration>, --retry-interval <duration>, --task <text>, --expect-duration <duration>, --expect-size <text>, --config <path>, --quota-file <path>, --quota-interval <duration>, --quota-stale-after <duration>, --quota-feed <url>, --machine <names>, --beszel-file <path>, --server <url>, --store <path>, --json
 examples:
   lease-axi grant --pool agy/default/gemini --cap 1 --ttl 60s
   lease-axi grant --pool agy/default/gemini --cap 1 --wait 30s

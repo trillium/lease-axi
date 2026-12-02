@@ -8,9 +8,11 @@ import type { AddressInfo } from "node:net";
 import { AxiError } from "axi-sdk-js";
 import { BUILTIN_CONFIG, type PoolConfig } from "./config.js";
 import { httpStatusForError } from "./errors.js";
+import { renderPage } from "./page.js";
 import { buildPoolsView } from "./pools.js";
 import { type QuotaSource, resolveQuotaSource } from "./quota.js";
 import { QuotaCache } from "./quota-cache.js";
+import { QuotaFeed } from "./quota-feed.js";
 import { FileLeaseStore } from "./store.js";
 import {
   type GrantRequest,
@@ -56,6 +58,18 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
   });
 }
 
+/** How long a page view waits for a quota feed fetch already in flight. */
+const PAGE_FEED_WAIT_MS = 1500;
+
+function sendHtml(res: ServerResponse, html: string): void {
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(html),
+    "Cache-Control": "no-store",
+  });
+  res.end(html);
+}
+
 function sendJson(
   res: ServerResponse,
   statusCode: number,
@@ -74,6 +88,8 @@ export type LeaseServerOptions = {
   quota?: QuotaSource;
   /** Shared snapshot cache; built from `quota` when omitted. */
   quotaCache?: QuotaCache;
+  /** External quota feed shown on the human page; off when omitted. */
+  quotaFeed?: QuotaFeed;
 };
 
 export function createLeaseServer(
@@ -84,6 +100,8 @@ export function createLeaseServer(
   const cache =
     options.quotaCache ?? new QuotaCache(options.quota ?? resolveQuotaSource());
   const quota = cache.asSource();
+  const pageQuota = cache.asSource({ wait: false });
+  const feed = options.quotaFeed ?? new QuotaFeed();
   const server = createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
       try {
@@ -100,6 +118,20 @@ export function createLeaseServer(
             uptime: process.uptime(),
             version: VERSION,
           });
+          return;
+        }
+
+        if (method === "GET" && (pathname === "/" || pathname === "/page")) {
+          // Human page. Never waits on a quota probe: the feed is read from
+          // its cache, and a first view waits briefly for a fetch in flight.
+          feed.refreshIfDue();
+          if (!feed.state().available) await feed.settle(PAGE_FEED_WAIT_MS);
+          const status = await store.status();
+          const pools = await buildPoolsView(status, pageQuota, config);
+          sendHtml(
+            res,
+            renderPage({ status, pools, feed: feed.state(), config }),
+          );
           return;
         }
 
@@ -231,6 +263,10 @@ export type ServerOptions = {
   quotaIntervalSeconds?: number;
   /** Seconds before a snapshot is flagged stale. Default 3 intervals. */
   quotaStaleAfterSeconds?: number;
+  /** fm_quota advice URL shown on the human page; off when unset. */
+  quotaFeedUrl?: string;
+  /** Prebuilt feed (tests); wins over `quotaFeedUrl`. */
+  quotaFeed?: QuotaFeed;
 };
 
 export type RunningServer = {
@@ -255,7 +291,9 @@ export async function startServer(
     intervalSeconds: options.quotaIntervalSeconds,
     staleAfterSeconds: options.quotaStaleAfterSeconds,
   });
-  const server = createLeaseServer(store, { config, quotaCache });
+  const quotaFeed =
+    options.quotaFeed ?? new QuotaFeed({ url: options.quotaFeedUrl });
+  const server = createLeaseServer(store, { config, quotaCache, quotaFeed });
 
   return new Promise<RunningServer>((resolve, reject) => {
     server.on("error", (err) => {
@@ -264,6 +302,7 @@ export async function startServer(
 
     server.listen(port, bind, () => {
       quotaCache.start();
+      quotaFeed.refreshIfDue();
       const addr = server.address() as AddressInfo;
       const actualPort = addr.port;
       const actualHost =

@@ -74,6 +74,11 @@ export class QuotaCache {
   /** Cached snapshot with age. Waits for the first probe only if none has finished. */
   async get(pool?: string): Promise<QuotaResult> {
     if (!this.attempted) await this.refresh();
+    return this.peek(pool);
+  }
+
+  /** Cached snapshot with age, without waiting for any probe. */
+  peek(pool?: string): QuotaResult {
     const nowMs = this.now();
     const ageSeconds =
       this.fetchedAtMs === null
@@ -98,12 +103,15 @@ export class QuotaCache {
     };
   }
 
-  /** Adapter so the pools view reads the cache instead of probing. */
-  asSource(): QuotaSource {
+  /**
+   * Adapter so the pools view reads the cache instead of probing. With
+   * `wait: false` it never waits for the first probe (the human page).
+   */
+  asSource({ wait = true }: { wait?: boolean } = {}): QuotaSource {
     return {
       describe: `cache:${this.source.describe}`,
       read: async () => {
-        const r = await this.get();
+        const r = wait ? await this.get() : this.peek();
         if (!r.available) {
           throw new Error(r.error ?? "no quota snapshot yet");
         }

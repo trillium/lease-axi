@@ -1,0 +1,62 @@
+{
+  "generatedAt": "2026-11-03T12:00:00Z",
+  "accounts": [
+    {
+      "account": "acct-alpha",
+      "label": "Alpha",
+      "relation": "ours",
+      "reading_at": "2026-11-03T11:58:00Z",
+      "reading_age_min": 2,
+      "state": "normal",
+      "why": null,
+      "week": { "left": 64, "resets": "2026-11-07T18:00:00Z", "pace": 40.5 },
+      "session": { "left": 18, "resets": "2026-11-03T14:00:00Z", "pace": 60 },
+      "fable": { "left": 90, "resets": "2026-11-07T18:00:00Z", "pace": 40.5 },
+      "agents": [],
+      "active_agents": 1
+    },
+    {
+      "account": "acct-beta",
+      "label": "Beta",
+      "relation": "shared",
+      "reading_at": "2026-11-03T09:00:00Z",
+      "reading_age_min": 180,
+      "state": "stale",
+      "why": "stale: newest reading is 3.0 h old",
+      "week": null,
+      "session": null,
+      "fable": null,
+      "agents": [],
+      "active_agents": 0
+    }
+  ],
+  "others": [
+    {
+      "pool": "agy",
+      "label": "Antigravity",
+      "cap": 1,
+      "agents": [],
+      "rows": [{ "k": "Gem", "left": 100, "pace": 100.0 }],
+      "note": "resets Dec 9",
+      "active_agents": 0
+    },
+    {
+      "pool": "codex",
+      "label": "Codex",
+      "cap": 1,
+      "agents": [],
+      "rows": [{ "k": "all", "grey": "signed out" }],
+      "note": "",
+      "active_agents": 0
+    },
+    {
+      "pool": "grok",
+      "label": "Grok",
+      "cap": null,
+      "agents": [],
+      "rows": [{ "k": "W", "grey": "stale 3h" }],
+      "note": "",
+      "active_agents": 0
+    }
+  ]
+}
